@@ -77,32 +77,12 @@ export const forgetPaidPcKeys = (): void => {
   void writeVaultPcKeys(next);
 };
 
-/** Copy the PC's AI keys, each time the phone links. Paid keys stay on the PC unless requested. */
+/** Provider API keys are no longer copied from the PC to the phone. */
 export async function copyPcKeys(address: string, key: string, includePaid = false): Promise<boolean> {
-  try {
-    const query = includePaid ? '?paid=1' : '';
-    const r = await fetch(`${address}/v1/ultron/phone/keys${query}`, {
-      headers: { 'X-Ultron-Phone': key },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!r.ok) return false;
-    const data = (await r.json()) as AiKeys;
-    if (includePaid) {
-      await writeVaultPcKeys(data);
-      return true;
-    }
-    const next: AiKeys = { ...data };
-    const paidAvail = new Set<string>(next.paid_available ?? []);
-    for (const p of ['claude', 'openai', 'other'] as const) {
-      if (next[p]) paidAvail.add(p);
-      delete next[p];
-    }
-    if (paidAvail.size) next.paid_available = [...paidAvail];
-    await writeVaultPcKeys(next);
-    return true;
-  } catch {
-    return false;
-  }
+  void address;
+  void key;
+  void includePaid;
+  return false;
 }
 
 /** "nvapi-…", "sk-or-…", "AQ.…", "AIza…", "sk-ant-api…", "sk-proj-…": whose key it is, so nobody has to choose. */
@@ -116,31 +96,17 @@ export function keyOwner(key: string): Provider | null {
 /** Names of the clouds the phone can use now. */
 export const cloudNames = (link: PhoneLink, pc: AiKeys = pcKeys()): string[] => [...new Set(routes(link, pc, [], null, false).map((r) => r.name))];
 
-/** Everything that may answer, in the order to try it. Your own key wins over the PC's. Never a paid AI you didn't switch on. */
-export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: string | null, gemma: boolean, extra: object = {}, pilot = false): Route[] {
-  const cloud: Route[] = [];
-  const add = (name: string, o: Other, more: object = {}) => {
-    const body: Record<string, unknown> = { ...extra, ...more, model: o.model, messages: withImage(messages, image) };
-    if (/^https:\/\/api\.(anthropic|openai)\.com\//.test(o.base)) {
-      // Their new models refuse a temperature, and count silent thinking as length.
-      delete body.temperature;
-      delete body.max_tokens;
-      body.max_completion_tokens = 2000;
-    }
-    cloud.push({ name, key: o.key, url: `${o.base.replace(/\/+$/, '')}/chat/completions`, body });
-  };
-  if (link.paid === 'other') {
-    if (link.cloudKey) add('Your AI', { base: link.cloudBase, key: link.cloudKey, model: link.cloudModel });
-    else if (pc.other) add('Your PC’s AI', pc.other);
-  }
-  const free = FREE.filter((p) => !link.off.includes(p));
-  for (const p of link.paid && link.paid !== 'other' ? [link.paid, ...free] : free) {
-    const key = link[p] || pc[p];
-    const models = (pilot && CLOUDS[p].drives) || (image ? CLOUDS[p].sees : CLOUDS[p].text);
-    if (key) for (const model of models) add(CLOUDS[p].name, { base: CLOUDS[p].base, key, model }, CLOUDS[p].more);
-  }
-  if (!gemma) return cloud;
-  return link.gemmaFirst ? [{ name: 'Gemma' }, ...cloud] : [...cloud, { name: 'Gemma' }];
+/** The phone uses its local Gemma model; hosted AI requests go through the PC's Codex brain. */
+export function routes(
+  _link: PhoneLink,
+  _pc: AiKeys,
+  _messages: Msg[],
+  _image: string | null,
+  gemma: boolean,
+  _extra: object = {},
+  _pilot = false,
+): Route[] {
+  return gemma ? [{ name: 'Gemma' }] : [];
 }
 
 // --------------------------------------------------------------------- asking
@@ -222,6 +188,7 @@ export function gemmaArgs(messages: Msg[], image: string | null) {
 const PATIENCE = 20_000; // a cloud that says nothing for this long hands over to the next
 
 export async function* answer(route: Route, messages: Msg[], image: string | null, signal: AbortSignal): AsyncGenerator<string> {
+  if ('url' in route) throw new Error('External provider requests are disabled on the phone.');
   if (!('url' in route)) return yield* native('gemma', gemmaArgs(messages, image), signal);
   const quiet = new AbortController();
   const timer = setTimeout(() => quiet.abort(new Error('slow')), PATIENCE);
@@ -247,6 +214,9 @@ export const errorText = (e: unknown): string => String((e as Error)?.message ??
 /** Why it didn't answer, in words that say what to do. */
 export function why(name: string, e: unknown): string {
   const m = errorText(e);
+  if (name === 'Gemma' && /offline|network|fetch|UnknownHost|Connect|Socket/i.test(m)) {
+    return 'Gemma is unavailable. Link your PC to use its signed-in Codex session, or check that Gemma is installed on this phone.';
+  }
   if (/^40[13]$/.test(m) || (name === 'Google' && m === '400')) return `${name} didn’t accept the key. Copy it again, or make a new one. A brand-new key can take a minute to start working.`;
   if (/^4(00|29)$/.test(m) && /^(Claude|OpenAI)$/.test(name)) return `${name} refused. Check that you have enough credits there, then try again.`;
   if (m === '402') return `${name} says this key is out of credit.`;
@@ -259,15 +229,10 @@ export function why(name: string, e: unknown): string {
 
 /** Try a new key with a tiny question. Returns '' when it works, else what to do. */
 export async function tryKey(link: PhoneLink, p: Provider, key: string): Promise<string> {
-  const ask = [{ role: 'user', content: 'Say OK.' }];
-  const [route] = routes({ ...link, cloudKey: '', nvidia: '', openrouter: '', google: '', claude: '', openai: '', [p]: key, off: [], paid: FREE.includes(p) ? '' : (p as Paid) }, {}, ask, null, false, { max_tokens: 8 });
-  try {
-    for await (const _ of answer(route, ask, null, AbortSignal.timeout(25_000))) break;
-    return '';
-  } catch (e) {
-    // The free limit or a busy moment: the key itself is fine.
-    return /^(429|5\d\d)$/.test((e as Error).message) ? '' : why(CLOUDS[p].name, e);
-  }
+  void link;
+  void p;
+  void key;
+  return 'External provider API keys are disabled on the phone.';
 }
 
 // ---------------------------------------------------------------------- gemma

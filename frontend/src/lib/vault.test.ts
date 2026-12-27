@@ -78,10 +78,9 @@ describe('Android Keystore vault', () => {
     expect(nativeVault.stored).toContain('or-legacy');
   });
 
-  it('stores copied PC keys in Keystore vault and blocks non-tailnet addresses in checkLink', async () => {
+  it('does not copy PC provider keys and blocks non-tailnet addresses in checkLink', async () => {
     const f = vi.fn(async (url: string) => {
       if (url.endsWith('/v1/ultron/phone')) return new Response(JSON.stringify({ paired: true }));
-      if (url.endsWith('/v1/ultron/phone/keys')) return new Response(JSON.stringify({ nvidia: NV, paid_available: ['claude'] }));
       return new Response('{}');
     });
     vi.stubGlobal('fetch', f);
@@ -94,8 +93,9 @@ describe('Android Keystore vault', () => {
     expect(await checkLink()).toBe(true);
     await copyPcKeys('https://my-pc.tail1.ts.net', 'pair-1234567890123456');
     expect(localStorage.getItem('ultron.phone.pckeys')).toBeNull();
-    expect(pcKeys().nvidia).toBe(NV);
-    expect(nativeVault.stored).toContain(NV);
+    expect(pcKeys()).toEqual({});
+    expect(f.mock.calls.some(([url]) => url.endsWith('/v1/ultron/phone/keys'))).toBe(false);
+    expect(nativeVault.stored).not.toContain(NV);
   });
 
   it('keeps localStorage entries and falls back to localStorage if Keystore write fails during migration', async () => {
@@ -123,9 +123,10 @@ describe('Android Keystore vault', () => {
     expect(loadLink().claude).toBe(CL);
   });
 
-  it('falls back to localStorage when a fresh Keystore save or PC-key copy fails', async () => {
+  it('falls back to localStorage when a fresh Keystore save fails and never copies PC keys', async () => {
     nativeVault.failWrite = true;
-    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ nvidia: NV })));
+    const f = vi.fn(async () => new Response(JSON.stringify({ nvidia: NV })));
+    vi.stubGlobal('fetch', f);
 
     saveLink({ ...loadLink(), address: 'https://my-pc.tail1.ts.net', key: 'new-pair-123456', claude: CL });
     await new Promise((r) => setTimeout(r, 0));
@@ -135,7 +136,8 @@ describe('Android Keystore vault', () => {
     expect(loadLink().key).toBe('new-pair-123456');
 
     await copyPcKeys('https://my-pc.tail1.ts.net', 'new-pair-123456');
-    expect(JSON.parse(localStorage.getItem('ultron.phone.pckeys') || '{}')).toEqual({ nvidia: NV });
-    expect(pcKeys().nvidia).toBe(NV);
+    expect(localStorage.getItem('ultron.phone.pckeys')).toBeNull();
+    expect(pcKeys()).toEqual({});
+    expect(f).not.toHaveBeenCalled();
   });
 });

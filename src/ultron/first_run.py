@@ -47,7 +47,7 @@ def config_file() -> Path:
 @dataclass(frozen=True)
 class Choice:
     label: str
-    provider: str = ""  # ULTRON_PROVIDER; "" = OmniRoute or local only
+    provider: str = ""  # ULTRON_PROVIDER; "" = local only
     url: str = ""  # where to get a key
     check: bool = True  # check_key can tell a bad key from a good one
     omniroute: bool = False
@@ -55,20 +55,7 @@ class Choice:
 
 # Base URLs, key names and default models come from the brain (one source of truth).
 CHOICES: tuple[Choice, ...] = (
-    Choice("NVIDIA Nemotron (free, recommended)", "nvidia", "https://build.nvidia.com"),
-    Choice("OpenRouter free models", "openrouter", "https://openrouter.ai/keys"),
-    Choice("Google Gemini (free tier)", "gemini", "https://aistudio.google.com/apikey"),
-    Choice("Z.ai GLM", "glm", "https://z.ai"),
-    Choice("OpenAI (paid)", "openai", "https://platform.openai.com/api-keys"),
-    Choice(
-        "Anthropic Claude (paid)",
-        "claude",
-        "https://console.anthropic.com",
-        check=False,  # its /models wants x-api-key, not the Bearer the brain sends
-    ),
-    Choice("DeepSeek (paid)", "deepseek", "https://platform.deepseek.com"),
-    Choice("Another OpenAI-compatible service (Groq, Mistral, LM Studio...)", "custom"),
-    Choice("OmniRoute: a local router across free models", omniroute=True),
+    Choice("Codex (use the Codex app signed in on this PC)", "codex", check=False),
     Choice("Local only: Ollama on this PC, no cloud"),
 )
 
@@ -93,7 +80,7 @@ def providers() -> dict[str, tuple[str, str, str]]:
 
 
 def key_names() -> list[str]:
-    return list(dict.fromkeys(k for _, k, _ in providers().values()))
+    return list(dict.fromkeys(k for _, k, _ in providers().values() if k))
 
 
 # -- the keys file ------------------------------------------------------------------
@@ -127,8 +114,7 @@ def render(values: dict[str, str]) -> str:
         "# Ultron (right-click the orb or tray icon > Quit) and start it again.",
         f"# Empty lines are ignored. To be asked again: {SETUP_HINT}",
         "",
-        "# Which AI Ultron thinks with: nvidia, openrouter, gemini, glm, openai,",
-        "# claude, deepseek or custom. Empty = OmniRoute if installed, else local.",
+        "# Which AI Ultron thinks with: codex (signed-in Codex) or local Ollama.",
     ]
     lines += [f"{k}={v.pop(k, '')}" for k in PROVIDER_KEYS]
     lines += ["", "# Provider keys (only the one for your provider is needed)"]
@@ -413,13 +399,16 @@ def _ask_key(
 
 def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
     choice = _pick(ask, say, v.get("ULTRON_PROVIDER", ""))
-    if not choice.provider:  # OmniRoute or local only: no provider settings
+    if not choice.provider:  # local only: no hosted model provider
         for k in PROVIDER_KEYS:
             v[k] = ""
-        if choice.omniroute:
-            _omniroute(say)
-        else:
-            say("Ultron will think with a model in Ollama only: chosen next.")
+        say("Ultron will think with a model in Ollama only: chosen next.")
+        return choice
+    if choice.provider == "codex":
+        v["ULTRON_PROVIDER"] = "codex"
+        v["ULTRON_API_BASE"] = ""
+        v["ULTRON_BRAIN_MODEL"] = ""
+        say("Ultron will use the signed-in Codex app-server session. No API key is needed.")
         return choice
     base, key_name, default_model = providers()[choice.provider]
     v["ULTRON_PROVIDER"] = choice.provider
@@ -566,7 +555,7 @@ def _ollama(ask: Ask, say: Say, v: dict[str, str], local_only: bool) -> None:
     if local_only:
         say("Ultron thinks with a model in Ollama, on your own hardware.")
     else:
-        say("Used when the cloud can't be reached, and to read your screen privately.")
+        say("Used for local vision questions if Codex can't answer an image request.")
     url = ollama_url(v.get("OLLAMA_HOST") or None)
     models = ollama_list(url)
     if models is not None:

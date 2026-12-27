@@ -24,7 +24,6 @@ from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -32,16 +31,12 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron import languages
-from ultron.engine.openai_compat_engines import normalize_openai_base_url
-from ultron.first_run import has_model, key_refused, ollama_host, ollama_models
+from ultron.first_run import has_model, ollama_host, ollama_models
 from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
 logger = logging.getLogger(__name__)
 
-OMNIROUTE = normalize_openai_base_url(
-    os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128")
-)
 CLOUD_MODEL = (
     os.environ.get("ULTRON_CLOUD_MODEL")
     or os.environ.get("OMNIROUTE_MODEL")
@@ -76,40 +71,20 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ),
     "custom": ("", "ULTRON_API_KEY", ""),  # any other: set ULTRON_API_BASE too
+    # Codex uses the signed-in Codex app-server session, never an API key.
+    "codex": ("", "", ""),
 }
 
 
-def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
-    """Whether the endpoint understands ``reasoning_effort: "none"``.
-
-    OmniRoute's combos accept it. Among direct providers, NVIDIA's hosted
-    Nemotron models need it: without it they spend the token budget on hidden
-    reasoning and return empty content. Other providers differ, so keep
-    omitting it there.
-    """
-    return not headers or "integrate.api.nvidia.com" in url
-
-
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
-    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
+    """Compatibility endpoint; hosted provider routes are intentionally disabled."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name not in PROVIDERS:
-        key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        return f"{OMNIROUTE}/v1/chat/completions", headers, model
-    from ultron.server.cloud_router import _load_keys
-
-    base, key_name, default = PROVIDERS[name]
-    base = os.environ.get("ULTRON_API_BASE", base).rstrip("/")
-    key = os.environ.get(key_name) or _load_keys().get(key_name, "")
-    if model in (
-        CLOUD_MODEL,
-        "ultron-free",
-    ):  # OmniRoute's combo name means nothing to a provider
-        model = default
-    elif name == "nvidia" and model.startswith("nvidia/") and model.count("/") >= 2:
-        model = model.removeprefix("nvidia/")
-    return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
+    if name == "codex":
+        # Not an HTTP-compatible provider. _chat and _chat_stream intercept it.
+        return "codex://app-server", {}, "codex"
+    # Legacy provider/key settings are ignored. This keeps existing installations
+    # from sending prompts to a provider that has not been explicitly approved.
+    return f"{LOCAL_URL}/v1/chat/completions", {}, LOCAL_MODEL
 
 
 LOCAL_URL = ollama_host()
@@ -762,8 +737,6 @@ def persona(text: str) -> str:
 # The model that answered last and how fast (first word), for the HUD's System card.
 _BRAIN: dict[str, Any] = {"model": "", "ms": 0}
 _STARTED = time.time()
-# Skip repeated connect waits on a dead local OmniRoute port for a short window.
-_OMNIROUTE_DOWN_UNTIL = 0.0
 
 
 def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
@@ -790,14 +763,6 @@ def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str,
 # Nothing is listening. Windows takes about 2.3 s to refuse a closed local port, longer
 # than the 2 s connect timeout, so there it shows up as ConnectTimeout.
 _UNREACHABLE = (httpx.ConnectError, httpx.ConnectTimeout)
-
-
-def _skip_dead_omniroute(url: str, headers: dict[str, str]) -> bool:
-    return (
-        not headers
-        and url == f"{OMNIROUTE}/v1/chat/completions"
-        and time.monotonic() < _OMNIROUTE_DOWN_UNTIL
-    )
 
 
 class _NoBrain(httpx.ConnectError):
@@ -908,131 +873,28 @@ def _local_stream(messages: list[dict[str, Any]]):
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
-    """One non-streamed completion: cloud combo first, local model as backup."""
-    global _OMNIROUTE_DOWN_UNTIL
-    url, headers, model = _endpoint(CLOUD_MODEL)
-    if _skip_dead_omniroute(url, headers):
-        _say_route("local", "cloud refused a moment ago; not asking it again yet")
-        return _local(messages)
-    body: dict[str, Any] = {
-        "model": model,
-        "messages": _signed(url, _unsigned(messages)),
-        "max_tokens": 700,
-    }
-    if _accepts_reasoning_effort(url, headers):
-        body["reasoning_effort"] = "none"
-    if tools:
-        body["tools"] = _tools()
-    try:
-        t = time.time()
-        r = httpx.post(
-            url, json=body, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
-        )
-        r.raise_for_status()
-        if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
-            _OMNIROUTE_DOWN_UNTIL = 0.0
-        data = r.json()
-        _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        _say_route("cloud")
-        return data["choices"][0]["message"]
-    except Exception as exc:
-        if (
-            not headers
-            and url == f"{OMNIROUTE}/v1/chat/completions"
-            and isinstance(exc, _UNREACHABLE)
-        ):
-            _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
-        _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
+    """One completion through Codex, or through local Ollama."""
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() != "codex":
         return _local(messages)
 
+    from ultron.server import codex_brain
 
-# Gemini 3 answers 400 when a tool call comes back without the signature it was sent
-# with (extra_content). This is Google's stand-in for a call that never had one: made
-# by another model, or read from text. Only the first call of a message carries it.
-_NO_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
-
-
-def _signed(url: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The messages, with every tool call signed when they go to Google."""
-    if urlparse(url).hostname != "generativelanguage.googleapis.com":
-        return messages
-    out = []
-    for m in messages:
-        calls = m.get("tool_calls")
-        if calls and not calls[0].get("extra_content"):
-            first = {**calls[0], "extra_content": _NO_SIGNATURE}
-            m = {**m, "tool_calls": [first, *calls[1:]]}
-        out.append(m)
-    return out
-
-
-def _unsigned(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The messages without signatures: one model's mean nothing to another."""
-    return [
-        {
-            **m,
-            "tool_calls": [
-                {k: v for k, v in c.items() if k != "extra_content"}
-                for c in m["tool_calls"]
-            ],
-        }
-        if m.get("tool_calls")
-        else m
-        for m in messages
-    ]
-
-
-def _provider_label() -> str:
-    """Which provider the brain talks to, for plain error messages: the name set in
-    ULTRON_PROVIDER (e.g. 'custom'), or 'OmniRoute' when none is set.
-
-    The name only. `ULTRON_API_BASE` used to be added in brackets, and that sentence
-    is spoken and then copied into a public issue: a base with a login or a `?key=`
-    in it would be read out, and the name is what tells the user which key to check."""
-    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if not name or name not in PROVIDERS:
-        return "OmniRoute"
-    if name == "custom":
-        return "custom provider"
-    return name
-
-
-def _why_no_brain(exc: Exception, headers: dict[str, str]) -> str:
-    """What the user can do about a cloud failure, with nothing from the key in it."""
-    who = _provider_label()
-    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
-    if headers.get("Authorization", "").strip() == "Bearer":
-        return (
-            f"My AI key is missing for {who}. Add your provider's key to "
-            "cloud-keys.env and restart me."
-        )
-    if status and key_refused(exc.response):
-        return (
-            f"My AI provider {who} didn't accept the key. Check it in "
-            "cloud-keys.env and restart me."
-        )
-    if status == 429:
-        return f"I've reached my AI provider's usage limit on {who}. Try again later."
-    if status >= 500:
-        return f"My AI provider {who} is overloaded right now. Try again in a moment."
-    if who == "OmniRoute" and (status in (400, 404) or isinstance(exc, _UNREACHABLE)):
-        # A fresh OmniRoute answers 400: it doesn't know "ultron-free" yet.
-        problem = "may have no AI set up yet" if status else "isn't running"
-        return (
-            f"OmniRoute, which connects me to an AI, {problem}. To pick an AI with a "
-            "free key instead, close me and run Start Ultron.cmd --setup."
-        )
-    why = ""
-    if status:
-        why = f" It answered with error {status}."
-    elif isinstance(exc, _UNREACHABLE):
-        why = " Check your internet connection."
-    elif isinstance(exc, httpx.TimeoutException):
-        why = " It took too long to answer."
-    return (
-        f"I can't reach my AI brain ({who}) right now.{why} Details are in "
-        "desktop-services.log."
+    said = next(
+        (
+            str(m.get("content") or "")
+            for m in reversed(messages)
+            if m.get("role") == "user"
+        ),
+        "",
     )
+    answer = "".join(
+        codex_brain.stream(
+            messages,
+            _tools() if tools else [],
+            lambda name, args: _run_tool("desktop", name, args, said),
+        )
+    )
+    return {"role": "assistant", "content": answer}
 
 
 def _chat_stream(  # -> Generator[str, None, dict]
@@ -1042,143 +904,49 @@ def _chat_stream(  # -> Generator[str, None, dict]
     effort: str | None = None,
     waits: tuple[int, ...] = (1, 2),
     local_down: bool = False,
+    conv: str = "desktop",
 ):
-    """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). The combo, then the local model, if it fails first.
-    A busy provider is asked again, after each of `waits` seconds, only when neither
-    answers: silence is worse than a backup model."""
-    global _OMNIROUTE_DOWN_UNTIL
-    url, headers, model_id = _endpoint(model)
-    if _skip_dead_omniroute(url, headers):
-        _say_route("local", "cloud refused a moment ago; not asking it again yet")
+    """Stream a Codex answer and serve its tool requests through Ultron.
+
+    When Codex isn't selected, answer with the local Ollama model. Legacy hosted
+    provider settings are ignored, and failures never fall through to another AI.
+    """
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() != "codex":
         return (yield from _local_stream(messages))
-    body = {
-        "model": model_id,
-        "messages": _signed(url, messages),
-        "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
-        "reasoning_effort": effort or os.environ.get("ULTRON_BRAIN_EFFORT", "none"),
-        "temperature": float(
-            os.environ.get("ULTRON_BRAIN_TEMP", "0.2")
-        ),  # steady tool picks
-        "stream": True,
-        "tools": _tools(own_browser),
-    }
-    if not _accepts_reasoning_effort(url, headers):
-        # a provider directly: some reject reasoning_effort
-        body.pop("reasoning_effort")
-        # OpenAI's GPT-6 and Claude's new models refuse a temperature
-        if "api.openai.com" in url or "api.anthropic.com" in url:
-            body.pop("temperature")
-    content, calls, t = "", {}, time.time()
+
+    from ultron.server import codex_brain
+
+    offered = _tools(own_browser)
+    said = next(
+        (
+            str(m.get("content") or "")
+            for m in reversed(messages)
+            if m.get("role") == "user"
+        ),
+        "",
+    )
+
+    def call_tool(name: str, args: dict[str, Any]) -> str:
+        known = {item["function"]["name"] for item in offered}
+        if name not in known:
+            return "That tool is not available for this request."
+        return _run_tool(conv, name, args, said)
+
+    content = ""
+    started = time.time()
     try:
-        with httpx.stream(
-            "POST",
-            url,
-            json=body,
-            headers=headers,
-            # a stalled or down model server hands over sooner
-            timeout=httpx.Timeout(60, connect=2.0, read=20),
-        ) as r:
-            try:
-                r.raise_for_status()
-            except httpx.HTTPStatusError as bad:
-                if bad.response.status_code == 400:  # what was wrong with the request
-                    logger.warning("%s: %s", model_id, redact(r.read().decode()[:400]))
-                raise
-            if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
-                _OMNIROUTE_DOWN_UNTIL = 0.0
-            for line in r.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                chunk = json.loads(data)
-                if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
-                    continue
-                if not _BRAIN.get("t") or _BRAIN["t"] != t:  # first chunk
-                    _say_route("cloud")
-                    _BRAIN.update(
-                        t=t,
-                        model=chunk.get("model", ""),
-                        ms=int((time.time() - t) * 1000),
-                    )
-                choice = (chunk.get("choices") or [{}])[0]
-                delta = choice.get("delta") or choice.get("message") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield delta["content"]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(
-                        tc.get("index", len(calls)),
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    fn = tc.get("function") or {}
-                    slot["id"] = tc.get("id") or slot["id"]
-                    if tc.get("extra_content"):  # Gemini's signature: goes back as is
-                        slot["extra_content"] = tc["extra_content"]
-                    slot["function"]["name"] = (
-                        slot["function"]["name"] or fn.get("name") or ""
-                    )
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
+        for piece in codex_brain.stream(messages, offered, call_tool):
+            content += piece
+            yield piece
     except Exception as exc:
-        if content or calls:
-            raise
-        if model != CLOUD_MODEL:
-            _say_route("cloud", f"{model} failed ({exc}); asking {CLOUD_MODEL}")
-            return (
-                yield from _chat_stream(
-                    _unsigned(messages), own_browser, CLOUD_MODEL, effort
-                )
-            )
-        if (
-            not headers
-            and url == f"{OMNIROUTE}/v1/chat/completions"
-            and isinstance(exc, _UNREACHABLE)
-        ):
-            _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
-        if not local_down:
-            _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
-            try:
-                return (yield from _local_stream(messages))
-            except _NoLocalModel:
-                _say_route(
-                    "none", f"cloud failed ({exc}) and {LOCAL_MODEL} isn't pulled"
-                )
-                # OmniRoute isn't running (an offline setup): the missing model is
-                # the problem to fix. Otherwise the cloud's own error says more.
-                if url == f"{OMNIROUTE}/v1/chat/completions" and isinstance(
-                    exc, _UNREACHABLE
-                ):
-                    raise
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
-                _say_route(
-                    "none",
-                    f"cloud failed ({exc}) and local {LOCAL_MODEL} didn't answer",
-                )
-        # Nothing answered. OmniRoute (with a key or not) retries by itself.
-        busy = isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)) or (
-            isinstance(exc, httpx.HTTPStatusError)
-            and exc.response.status_code in (500, 502, 503, 504)
-        )
-        if waits and busy and url != f"{OMNIROUTE}/v1/chat/completions":
-            logger.warning("%s is busy; trying again in %d s", model_id, waits[0])
-            time.sleep(waits[0])
-            return (
-                yield from _chat_stream(
-                    messages, own_browser, model, effort, waits[1:], local_down=True
-                )
-            )
-        raise _NoBrain(_why_no_brain(exc, headers)) from exc
-    return {
-        "role": "assistant",
-        "content": content,
-        "tool_calls": [calls[k] for k in sorted(calls)] or None,
-    }
+        _BRAIN.update(model="Codex", ms=int((time.time() - started) * 1000))
+        _say_route("none", f"Codex app-server failed ({type(exc).__name__})")
+        raise _NoBrain(
+            "I couldn't reach your signed-in Codex session. Check that Codex is installed and signed in, then restart Ultron. I did not send this request to another AI provider."
+        ) from exc
+    _BRAIN.update(model="Codex", ms=int((time.time() - started) * 1000))
+    _say_route("cloud")
+    return {"role": "assistant", "content": content}
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
@@ -2251,7 +2019,10 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     ):  # bounded tool rounds (the model often does one click per round)
         gen = _without_thinking(  # before the "<" hold-back below, or it eats the reply
             _chat_stream(
-                convo, own_browser, effort="low" if page_task and rounds == 0 else None
+                convo,
+                own_browser,
+                effort="low" if page_task and rounds == 0 else None,
+                conv=conv,
             )
         )
         buf, live, muted = "", False, False
@@ -2584,10 +2355,12 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
 
 
 def _wiring() -> tuple[str, str]:
-    """The cloud URL and model the brain is set to, or "" and the default model.
+    """The selected Codex route or local model, for diagnostics.
 
     Describing a failure must never fail itself, so a bad configuration gives a
     blank URL here rather than a second exception."""
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
+        return "Codex app-server", "Codex"
     try:
         url, _headers, model = _endpoint(BRAIN_MODEL)
         return url, model
@@ -2619,7 +2392,7 @@ def _explain_brain_error(exc: Exception) -> dict[str, Any]:
     not part of the detail at all: it can carry a login, and the report's diagnostics
     section asks for the wiring explicitly."""
     _, model = _wiring()
-    provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower() or "omniroute"
+    provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower() or "local"
     status = _error_status(exc)
     cause = "error"
     message = (
@@ -2699,7 +2472,7 @@ def ultron_diagnostics(request: Request) -> dict[str, Any]:
         auth = ""
     return {
         "provider": os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-        or "omniroute",
+        or "local",
         "cloud_url": url,
         "cloud_model": model,
         "cloud_auth_set": bool(auth) and auth != "Bearer",
@@ -2889,35 +2662,12 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
     return out
 
 
-def _omniroute_models() -> list[str] | None:
-    """The models the local OmniRoute gateway serves, or None when it does not answer.
-
-    Short timeout and no key: this is a status probe on a loopback port, and the HUD
-    asks for it on every stats refresh, so it must never be the thing that hangs.
-    """
-    try:
-        r = httpx.get(f"{OMNIROUTE}/models", timeout=httpx.Timeout(2.0, connect=0.6))
-        r.raise_for_status()
-        models = [m.get("id", "") for m in r.json()["data"]]
-    except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError):
-        return None
-    # Serving no model is the same problem as serving nothing: calling that "cloud"
-    # would promise an answer that always has to fall back locally.
-    return models or None
-
-
 def route_state() -> dict[str, Any]:
-    """Probe the two routes once: a cloud that can answer, and an Ollama with models.
-
-    The mode and the health line are decided by the same two answers, so they ask the
-    same questions once rather than probing twice and risking two different verdicts in
-    one response. The OmniRoute probe is skipped when a provider key already answers
-    without it: nothing about a gateway the brain doesn't use changes anything.
-    """
+    """Report the explicitly selected Codex route and local Ollama availability."""
     direct = _uses_direct_cloud_router_for_brain()
     return {
         "direct": direct,
-        "routed": None if direct else _omniroute_models(),
+        "routed": None,
         "local": ollama_models(LOCAL_URL),
     }
 
@@ -2938,6 +2688,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
     The local model is only named when it is installed: naming one that isn't there
     promises an answer that cannot come.
     """
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
+        return {"mode": "cloud", "provider": "Codex", "local_model": None}
     state = route_state() if state is None else state
     local = state["local"]
     has_local = local is not None and has_model(local, LOCAL_MODEL)
@@ -2964,6 +2716,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
 def _provider_name() -> str:
     """The provider ULTRON_PROVIDER names, spelled the way the user sees it."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "Codex"
     return name.capitalize() if name in PROVIDERS else "custom provider"
 
 
@@ -2977,12 +2731,11 @@ def _uses_direct_cloud_router_for_brain() -> bool:
     that is the key _endpoint sends.
     """
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name not in PROVIDERS:
-        return False
-    key_name = PROVIDERS[name][1]
-    from ultron.server.cloud_router import _load_keys
+    if name == "codex":
+        from ultron.server.codex_brain import available
 
-    return bool(os.environ.get(key_name) or _load_keys().get(key_name))
+        return available()
+    return False
 
 
 @ultron_router.get("/v1/ultron/brain")
@@ -3014,12 +2767,7 @@ def dependency_health(request: Request) -> dict[str, Any]:
     """
     state = route_state()
     mode = brain_mode(state)
-    if state["direct"]:
-        omniroute = {"status": "unused", "models": 0}
-    elif state["routed"] is None:
-        omniroute = {"status": "down", "models": 0}
-    else:
-        omniroute = {"status": "ok", "models": len(state["routed"])}
+    omniroute = {"status": "unused", "models": 0}
     if state["local"] is None:
         ollama = {"status": "down", "models": 0}
     elif not state["local"]:
@@ -3263,48 +3011,21 @@ def ultron_phone_pair(request: Request) -> dict[str, Any]:
 def ultron_phone_keys(
     request: Request, response: Response, paid: bool = False
 ) -> dict[str, Any]:
-    """The PC's AI keys, so its paired phone also works away from the PC.
-
-    Only for a request carrying the pairing key, even from this PC, and only the
-    brain's keys: mail, Telegram and calendar secrets in the same file never leave.
-    Paid keys (Claude, OpenAI, custom provider) stay on the PC unless paid=1.
-    """
+    """Keep model-provider API keys on the PC; the linked phone uses its PC brain."""
     _check(request)
     from ultron import phone_link
-    from ultron.server.cloud_router import _load_keys
 
     if not phone_link.verify(request.headers.get(phone_link.HEADER)):
         raise HTTPException(status_code=403, detail="Only for the paired phone")
     response.headers["Cache-Control"] = "no-store"
-    saved = _load_keys()
-
-    def key_for(provider_name: str) -> str:
-        env_var = PROVIDERS[provider_name][1]
-        return os.environ.get(env_var) or saved.get(env_var, "")
-
-    free = {"nvidia": "nvidia", "openrouter": "openrouter", "gemini": "google"}
-    paid_names = {"claude": "claude", "openai": "openai"}
-    out: dict[str, Any] = {phone: key_for(name) for name, phone in free.items()}
-    paid_keys = {phone: key_for(name) for name, phone in paid_names.items()}
-    other: dict[str, str] | None = None
-    provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if provider in PROVIDERS and provider not in (free | paid_names):
-        url, headers, model = _endpoint(BRAIN_MODEL)
-        key = headers["Authorization"].removeprefix("Bearer ")
-        if url.startswith("https://") and key:  # a server on this PC is no use away
-            other = {
-                "base": url.removesuffix("/chat/completions"),
-                "key": key,
-                "model": model,
-            }
-    out["paid_available"] = [phone for phone, val in paid_keys.items() if val] + (
-        ["other"] if other else []
-    )
-    if paid:
-        out.update(paid_keys)
-        if other:
-            out["other"] = other
-    return out
+    return {
+        "nvidia": "",
+        "openrouter": "",
+        "google": "",
+        "claude": "",
+        "openai": "",
+        "paid_available": [],
+    }
 
 
 @ultron_router.delete("/v1/ultron/phone")

@@ -178,11 +178,8 @@ def _api_port() -> int:
 
 
 def _uses_local_omniroute() -> bool:
-    """False when OMNIROUTE_URL points elsewhere or ULTRON_PROVIDER skips OmniRoute."""
-    if os.environ.get("ULTRON_PROVIDER"):
-        return False
-    url = urlparse(os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128"))
-    return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
+    """OmniRoute is disabled; Ultron uses Codex or local Ollama only."""
+    return False
 
 
 def _stt_language() -> str:
@@ -277,7 +274,7 @@ def _spawn(what: str, cmd: list[str], out, cwd: Path) -> subprocess.Popen | None
 
 
 def ensure_services() -> list[str]:
-    """Start OmniRoute and the Ultron server (hidden) unless already running.
+    """Start local Ollama when configured and the Ultron server (hidden).
 
     Never raises for a service that can't start. Each one is logged and returned as a
     short, plain problem, so the app still comes up (on the local model if need be)
@@ -285,7 +282,7 @@ def ensure_services() -> list[str]:
     global API, HUD, HUD_PORT
     problems: list[str] = []
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
-    want_omni = _uses_local_omniroute() and not _port_open(20128)
+    want_omni = False
     if want_omni:
         omni = _omniroute_cmd()
         if omni is None:

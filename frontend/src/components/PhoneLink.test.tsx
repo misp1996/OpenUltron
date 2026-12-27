@@ -41,28 +41,30 @@ describe('Phone security UI', () => {
     });
   });
 
-  it('only shows copied-PC-keys hint when actual keys (not just paid_available) are stored', () => {
+  it('keeps provider keys off the phone even when legacy keys are stored', () => {
     const base = { ...loadLink(), nvidia: 'nvapi-' + 'a'.repeat(40) };
     localStorage.setItem('ultron.phone.pckeys', JSON.stringify({ paid_available: ['claude'] }));
     const withoutCopied = renderToStaticMarkup(
       <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onForget={vi.fn()} />,
     );
-    expect(withoutCopied).toContain('Without the PC: NVIDIA.');
-    expect(withoutCopied).not.toContain('keys copied from your PC');
+    expect(withoutCopied).toContain('Ultron will not copy or use provider API keys on this phone.');
+    expect(withoutCopied).not.toContain('Without the PC: NVIDIA');
 
     localStorage.setItem('ultron.phone.pckeys', JSON.stringify({ nvidia: 'pc-nv', paid_available: ['claude'] }));
     const withCopied = renderToStaticMarkup(
       <PhoneLinkSettings link={base} linked={false} onChange={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onForget={vi.fn()} />,
     );
-    expect(withCopied).toContain('keys copied from your PC');
+    expect(withCopied).toContain('Ultron will not copy or use provider API keys on this phone.');
+    expect(withCopied).not.toContain('NVIDIA');
   });
 
-  it('offers uncopied PC paid providers as Key on your PC, off without copying their secret yet', () => {
+  it('does not offer external provider keys in phone setup', () => {
     localStorage.setItem('ultron.phone.pckeys', JSON.stringify({ paid_available: ['claude'] }));
     const html = renderToStaticMarkup(
-      <PhoneSetup link={loadLink()} step="key" onStep={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onClose={vi.fn()} />,
+      <PhoneSetup link={loadLink()} step="start" onStep={vi.fn()} onSave={vi.fn()} onScan={vi.fn()} onClose={vi.fn()} />,
     );
-    expect(html).toContain('Key on your PC, off');
-    expect(html).not.toContain('Key from your PC');
+    expect(html).toContain('Provider keys stay there.');
+    expect(html).not.toContain('AI key');
+    expect(html).not.toContain('NVIDIA');
   });
 });

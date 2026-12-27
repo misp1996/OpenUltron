@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X } from 'lucide-react';
-import { cloudNames, pcKeys } from '../lib/brain';
 import { readQr, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
 import { CAM_CSS, openCam } from './PhoneVision';
@@ -42,9 +41,6 @@ export function PhoneLinkSettings(p: {
 }) {
   const { link } = p;
   const paired = !!(link.address && link.key);
-  const clouds = cloudNames(link);
-  const pc = pcKeys();
-  const hasPcKeys = (['nvidia', 'openrouter', 'google', 'claude', 'openai'] as const).some((k) => !!pc[k]) || !!pc.other;
   const [linkError, setLinkError] = useState('');
   const field = (k: 'address' | 'key') => ({
     value: link[k],
@@ -92,44 +88,10 @@ export function PhoneLinkSettings(p: {
             <button className="jv-reset" onClick={saveManual}>Save and connect</button>
             {linkError && <p className="jv-hint" role="alert">{linkError}</p>}
           </details>
-          {paired && <button className="jv-reset" onClick={p.onForget}>Forget this PC and its AI keys</button>}
+          {paired && <button className="jv-reset" onClick={p.onForget}>Forget this PC</button>}
         </>
       )}
-      <p className="jv-hint">
-        {clouds.length
-          ? `Without the PC: ${clouds.join(', ')}${hasPcKeys ? ' (keys copied from your PC)' : ''}.`
-          : 'Without the PC, Ultron needs a free AI key or Gemma on this phone.'}
-      </p>
-    </>
-  );
-}
-
-/** Any other AI with an OpenAI-style address. It stays off until you switch it on, because it may cost you. */
-export function OtherAi({ link, onChange, onSave }: { link: PhoneLink; onChange: (l: PhoneLink) => void; onSave: (l: PhoneLink) => void }) {
-  const [saved, setSaved] = useState(false);
-  const field = (k: 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
-    value: link[k],
-    onChange: (e: { target: { value: string } }) => (setSaved(false), onChange({ ...link, [k]: e.target.value })),
-  });
-  return (
-    <>
-      <p className="jv-hint">For any AI service with an OpenAI-style address. Your key stays on this phone and goes only to that address.</p>
-      <label>
-        API key
-        <input type="password" {...field('cloudKey')} autoComplete="off" />
-      </label>
-      <label>
-        Model
-        <input {...field('cloudModel')} autoCapitalize="none" />
-      </label>
-      <label>
-        API address
-        <input {...field('cloudBase')} autoCapitalize="none" />
-      </label>
-      <button className="jv-reset jv-go" onClick={() => (onSave(link), setSaved(true))}>Save</button>
-      <p className="jv-hint" role="status">
-        {saved ? 'Saved. ' : ''}It may cost you, so it stays off until you switch it on under AI and keys.
-      </p>
+      <p className="jv-hint">Without the PC, Ultron uses Gemma locally. Ultron will not copy or use provider API keys on this phone.</p>
     </>
   );
 }
@@ -184,7 +146,7 @@ export function PhoneScan({ onLink, onExit }: { onLink: (l: { address: string; k
         <section className="pl-ask" role="alertdialog" aria-label="Link this phone?">
           <h3>Link to this PC?</h3>
           <p>{found.address.replace('https://', '')}</p>
-          <p>Ultron will use this PC’s brain and tools, share its chat, and copy its AI keys to this phone. Say yes only if it’s yours.</p>
+          <p>Ultron will use this PC’s signed-in Codex session and tools, and share its chat with this phone. Say yes only if it’s yours.</p>
           <button className="jv-reset jv-go" onClick={() => onLink(found)}>Yes, link it</button>
           <button className="jv-reset" onClick={onExit}>No</button>
         </section>

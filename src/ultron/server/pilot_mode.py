@@ -37,10 +37,6 @@ ROUNDS = 8  # screens looked at per request
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
-MODEL = os.environ.get("ULTRON_PILOT_MODEL", "nvidia/qwen/qwen4-35b-a3b")
-FIRST_S = 10  # no text from Pilot's model by then: use the brain's
-SLOW_S = 300  # and don't try the silent one again for this long
-_SLOW = {"until": 0.0}
 IDLE_S = 300  # Pilot switches itself off after 5 quiet minutes: stray audio can't drive
 _RUN = threading.Lock()  # one run at a time: two would fight over the mouse
 
@@ -246,98 +242,19 @@ def _plain(screen: str) -> str:
 
 
 def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
-    """Streamed text from Pilot's model, else the brain's (no tools: the commands are
-    the tools). If every cloud model fails, use the local Ollama model, as normal chat
-    does."""
-    import httpx
-
+    """Get Pilot commands from Codex or local Ollama; never use another provider."""
     from ultron.server import ultron_brain as b
 
-    url, headers, model = b._endpoint(b.BRAIN_MODEL)
-    body: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "max_tokens": 400,
-        "temperature": 0.1,
-        "stream": True,
-    }
-    tries = [body]
-    if not headers:  # OmniRoute: Pilot's own model first, the brain's if that fails
-        body["reasoning_effort"] = "none"
-        if time.time() > _SLOW["until"]:
-            tries.insert(0, {**body, "model": MODEL})
-    for i, req in enumerate(tries):
-        last, began = i == len(tries) - 1, False
-        try:
-            for piece in _post(httpx, url, req, headers, None if last else FIRST_S):
-                began = True
-                yield piece
-            return
-        except (httpx.HTTPError, TimeoutError) as exc:
-            if began:  # never repeat a line it already wrote
-                raise
-            if not last:
-                _SLOW["until"] = time.time() + SLOW_S
-                logger.warning("Pilot model %s failed; using the brain's", req["model"])
-                continue
-            # Every cloud model failed before any text: the local Ollama model can
-            # still answer, as it does for normal chat. Only if that fails too does
-            # the user hear why (key-free words, nothing of the raw error).
-            logger.warning(
-                "Pilot cloud failed (%s); using local %s", exc, b.LOCAL_MODEL
-            )
-            _status(f"Using local {b.LOCAL_MODEL} (cloud failed)")
-            try:
-                for piece in b._local_stream(messages):
-                    yield piece
-                return
-            except b._NoLocalModel:
-                if url == f"{b.OMNIROUTE}/v1/chat/completions" and isinstance(
-                    exc, b._UNREACHABLE
-                ):
-                    # OmniRoute itself was unreachable (an offline setup), so the
-                    # un-pulled model is the thing to fix and _check_local's words fit.
-                    raise
-                # A provider answered and rejected us (401, 429, ...): that reason is
-                # what the user needs, not "ollama pull".
-                logger.warning("Local %s isn't installed", b.LOCAL_MODEL)
-                raise b._NoBrain(b._why_no_brain(exc, headers)) from exc
-            except (httpx.HTTPError, TimeoutError) as local_exc:
-                logger.warning(
-                    "Pilot local %s failed too (%s)", b.LOCAL_MODEL, local_exc
-                )
-                raise b._NoBrain(b._why_no_brain(exc, headers)) from exc
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
+        from ultron.server import codex_brain
 
+        yield from codex_brain.stream(messages, [], lambda *_: "")
+        return
 
-def _post(  # noqa: ANN001
-    httpx, url: str, body: dict[str, Any], headers: dict[str, str], first: float | None
-):
-    """The reply's text as it streams; TimeoutError if none came in `first` seconds
-    (OmniRoute's keepalives hide a silent model from the read timeout)."""
-    began, waiting = time.time(), first is not None
-    with httpx.stream(
-        "POST", url, json=body, headers=headers, timeout=httpx.Timeout(60, read=20)
-    ) as r:
-        try:
-            r.raise_for_status()  # before any text, so a fallback never repeats a line
-        except httpx.HTTPStatusError as bad:
-            if bad.response.status_code == 400:  # its words say if the key is wrong
-                bad.response.read()
-            raise
-        for line in r.iter_lines():
-            if waiting and time.time() - began > first:
-                raise TimeoutError(f"no text from {body['model']} in {first} s")
-            if not line.startswith("data:") or line[5:].strip() == "[DONE]":
-                continue
-            chunk = json.loads(line[5:])
-            if chunk.get("model") == "keepalive":
-                continue
-            delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get(
-                "content"
-            )
-            if delta:
-                waiting = False
-                yield delta
+    try:
+        yield from b._local_stream(messages)
+    except (b.httpx.HTTPError, TimeoutError, b._NoLocalModel) as exc:
+        raise b._NoBrain("Pilot needs Codex or a running local Ollama model.") from exc
 
 
 def _until_stopped(chunks, stop: _Stop):  # noqa: ANN001  -> Iterator[str]

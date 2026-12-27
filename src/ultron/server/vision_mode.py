@@ -13,37 +13,10 @@ import base64
 import logging
 import os
 import re
-import time
 
 import httpx
 
 logger = logging.getLogger(__name__)
-
-# Free tiers, fastest first; the local model is the offline backup.
-CLOUD = [
-    (
-        "https://integrate.api.nvidia.com/v1",
-        "NVIDIA_API_KEY",
-        os.environ.get("ULTRON_VISION_CLOUD", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-    ),
-    # Read the test photo in 2.8 s while Super VL hung (2026-12-16).
-    (
-        "https://integrate.api.nvidia.com/v1",
-        "NVIDIA_API_KEY",
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-    ),
-    (
-        "https://openrouter.ai/api/v1",
-        "OPENROUTER_API_KEY",
-        "nvidia/nemotron-3.5-super-vl:free",
-    ),
-    # 3.9 s when NVIDIA's vision stalled (2026-12-16); rate limits fail fast.
-    (
-        "https://openrouter.ai/api/v1",
-        "OPENROUTER_API_KEY",
-        "google/gemma-4-26b-a4b-it:free",
-    ),
-]
 
 PROMPT = (
     "You are the eyes of a voice assistant, looking through the user's webcam. "
@@ -67,59 +40,41 @@ def jpeg_b64(data_url: str) -> str:
     return raw
 
 
-_DOWN: dict[str, float] = {}  # model -> when it last failed
-DOWN_FOR = (
-    120  # seconds a failed model is skipped, so each look isn't another 15 s wait
-)
-
-
 def look(
     image: str, question: str, prompt: str = "", local: bool = True, prefer: str = ""
 ) -> str:
-    """What the camera shows, answering the question. Cloud first, then local.
+    """What the camera shows, answering through Codex or local vision.
     *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
     the small local model, which can't point; *prefer* tries that model first."""
-    from ultron.server.cloud_router import _load_keys
-
     b64 = jpeg_b64(image)
     text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
-    keys = _load_keys()
-    for base, key_name, model in sorted(CLOUD, key=lambda c: prefer not in c[2]):
-        key = keys.get(key_name) or os.environ.get(key_name)
-        if not key or time.time() - _DOWN.get(model, 0) < DOWN_FOR:
-            continue
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
         try:
-            r = httpx.post(
-                f"{base}/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": model,
-                    "max_tokens": 400,
-                    "reasoning_effort": "none",  # 1-2 s instead of 8 s of thinking
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": text},
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:image/jpeg;base64,{b64}"
-                                    },
-                                },
-                            ],
-                        }
-                    ],
-                },
-                timeout=15,  # a slow provider hands over to the next quickly
+            from ultron.server import codex_brain
+
+            chunks = codex_brain.stream(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": text},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                            },
+                        ],
+                    }
+                ],
+                [],
+                lambda *_: "",
             )
-            r.raise_for_status()
-            out = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            out = "".join(chunks).strip()
             if out:
                 return out
-        except Exception as exc:  # next provider; never log the key or the image
-            _DOWN[model] = time.time()
-            logger.warning("Vision %s failed: %s", model, type(exc).__name__)
+        except Exception as exc:
+            logger.warning("Codex vision failed: %s", type(exc).__name__)
+            if not local:
+                raise
     if not local:
         return ""
     from ultron.server.assistant_tools import LOCAL_URL, VISION_KEEP, VISION_MODEL

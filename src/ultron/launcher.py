@@ -138,6 +138,18 @@ def check_ai(keys: dict[str, str]) -> list[Check]:
     if provider:
         if provider not in table:
             return [Check(False, f"Unknown ULTRON_PROVIDER '{provider}'", setup)]
+        if provider == "codex":
+            from ultron.server.codex_brain import available
+
+            if available():
+                return [Check(True, "AI: signed-in Codex app-server")]
+            return [
+                Check(
+                    False,
+                    "Codex app-server is unavailable: install Codex and sign in",
+                    setup,
+                )
+            ]
         _, key_name, _ = table[provider]
         found = [Check(True, f"AI: {provider}")]
         if not keys.get(key_name):
