@@ -176,6 +176,8 @@ def check_local(keys: dict[str, str]) -> list[Check]:
     url = first_run.ollama_url(saved or None)
     models = first_run.ollama_models(url)
     if models is None:
+        if keys.get("ULTRON_PROVIDER", "").strip().lower() in {"codex", "chatgpt_plan"}:
+            return [Check(True, "Ollama not installed; ChatGPT plan handles answers and vision")]
         found.append(
             Check(
                 False,
