@@ -242,19 +242,19 @@ def _plain(screen: str) -> str:
 
 
 def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
-    """Get Pilot commands from Codex or local Ollama; never use another provider."""
+    """Get Pilot commands from the ChatGPT plan or local Ollama."""
     from ultron.server import ultron_brain as b
 
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
-        from ultron.server import codex_brain
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() in {"codex", "chatgpt_plan"}:
+        from ultron.server import chatgpt_plan
 
-        yield from codex_brain.stream(messages, [], lambda *_: "")
+        yield from chatgpt_plan.stream(messages, [], lambda *_: "")
         return
 
     try:
         yield from b._local_stream(messages)
     except (b.httpx.HTTPError, TimeoutError, b._NoLocalModel) as exc:
-        raise b._NoBrain("Pilot needs Codex or a running local Ollama model.") from exc
+        raise b._NoBrain("Pilot needs a connected ChatGPT plan or a running local Ollama model.") from exc
 
 
 def _until_stopped(chunks, stop: _Stop):  # noqa: ANN001  -> Iterator[str]

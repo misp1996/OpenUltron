@@ -1567,7 +1567,7 @@ class UltronApp:
             Item(
                 "Support Ultron",
                 lambda *_: webbrowser.open(
-                    "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
+                    "https://github.com/misp1996/OpenUltron#support-ultron"
                 ),
             ),
             Item("Quit Ultron", self.quit),

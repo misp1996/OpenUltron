@@ -7,7 +7,7 @@ Ultron includes an OpenAI-compatible API server built on FastAPI and uvicorn. It
 The server requires the `[server]` extra (FastAPI + uvicorn):
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/misp1996/OpenUltron.git
 cd OpenUltron
 uv sync --extra server
 ```

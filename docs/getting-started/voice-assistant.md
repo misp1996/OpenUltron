@@ -29,7 +29,7 @@ This guide provides the official, self-contained setup path for running OpenUltr
 ## 1. Clone the repository
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/misp1996/OpenUltron.git
 cd OpenUltron
 ```
 
@@ -143,7 +143,7 @@ curl -fsS http://127.0.0.1:8000/health
 
 ## Fix a problem
 
-See [Troubleshooting](https://github.com/codeWithNitish01/OpenUltron#troubleshooting) in the README, or run `uv run ultron doctor`.
+See [Troubleshooting](https://github.com/misp1996/OpenUltron#troubleshooting) in the README, or run `uv run ultron doctor`.
 
 ---
 

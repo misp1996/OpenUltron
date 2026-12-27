@@ -12,7 +12,7 @@ The Ultron Python SDK provides a high-level interface for interacting with local
 ## Installation
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/misp1996/OpenUltron.git
 cd OpenUltron
 uv sync
 ```

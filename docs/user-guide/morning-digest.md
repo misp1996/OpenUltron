@@ -7,7 +7,7 @@ A personalized daily briefing that collects data from your connected services, s
 ### 1. Install and set up Ultron
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/misp1996/OpenUltron.git
 cd OpenUltron
 uv sync --extra dev
 ```

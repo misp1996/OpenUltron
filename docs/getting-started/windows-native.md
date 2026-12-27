@@ -128,7 +128,7 @@ Remove:
 powershell -ExecutionPolicy Bypass -File $srv uninstall
 ```
 
-See [`deploy/windows/README.md`](https://github.com/codeWithNitish01/OpenUltron/blob/main/deploy/windows/README.md)
+See [`deploy/windows/README.md`](https://github.com/misp1996/OpenUltron/blob/main/deploy/windows/README.md)
 for the LAN-exposed configuration and the parity table against
 systemd / launchd.
 

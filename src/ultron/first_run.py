@@ -55,7 +55,7 @@ class Choice:
 
 # Base URLs, key names and default models come from the brain (one source of truth).
 CHOICES: tuple[Choice, ...] = (
-    Choice("Codex (use the Codex app signed in on this PC)", "codex", check=False),
+    Choice("ChatGPT plan (sign in with ChatGPT in Ultron; no API key)", "chatgpt_plan", check=False),
     Choice("Local only: Ollama on this PC, no cloud"),
 )
 
@@ -114,7 +114,7 @@ def render(values: dict[str, str]) -> str:
         "# Ultron (right-click the orb or tray icon > Quit) and start it again.",
         f"# Empty lines are ignored. To be asked again: {SETUP_HINT}",
         "",
-        "# Which AI Ultron thinks with: codex (signed-in Codex) or local Ollama.",
+        "# Which AI Ultron thinks with: chatgpt_plan (ChatGPT sign-in) or local Ollama.",
     ]
     lines += [f"{k}={v.pop(k, '')}" for k in PROVIDER_KEYS]
     lines += ["", "# Provider keys (only the one for your provider is needed)"]
@@ -404,11 +404,11 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
             v[k] = ""
         say("Ultron will think with a model in Ollama only: chosen next.")
         return choice
-    if choice.provider == "codex":
-        v["ULTRON_PROVIDER"] = "codex"
+    if choice.provider in {"codex", "chatgpt_plan"}:
+        v["ULTRON_PROVIDER"] = "chatgpt_plan"
         v["ULTRON_API_BASE"] = ""
         v["ULTRON_BRAIN_MODEL"] = ""
-        say("Ultron will use the signed-in Codex app-server session. No API key is needed.")
+        say("Ultron will use eligible ChatGPT plan usage after you connect it in Settings. No API key is needed.")
         return choice
     base, key_name, default_model = providers()[choice.provider]
     v["ULTRON_PROVIDER"] = choice.provider
@@ -555,7 +555,7 @@ def _ollama(ask: Ask, say: Say, v: dict[str, str], local_only: bool) -> None:
     if local_only:
         say("Ultron thinks with a model in Ollama, on your own hardware.")
     else:
-        say("Used for local vision questions if Codex can't answer an image request.")
+        say("Used for local vision questions if your ChatGPT plan can't answer an image request.")
     url = ollama_url(v.get("OLLAMA_HOST") or None)
     models = ollama_list(url)
     if models is not None:

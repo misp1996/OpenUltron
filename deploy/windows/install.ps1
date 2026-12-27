@@ -286,7 +286,7 @@ if (-not (Test-Path $installRoot)) {
 $repoUrl = if ($env:OPENJARVIS_REPO_URL) {
     $env:OPENJARVIS_REPO_URL
 } else {
-    'https://github.com/codeWithNitish01/OpenUltron.git'
+    'https://github.com/misp1996/OpenUltron.git'
 }
 
 if (Test-Path (Join-Path $srcDir '.git')) {

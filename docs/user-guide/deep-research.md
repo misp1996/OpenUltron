@@ -7,7 +7,7 @@ A multi-hop research agent that searches across your indexed documents, cross-re
 ### 1. Install and initialize
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
+git clone https://github.com/misp1996/OpenUltron.git
 cd OpenUltron
 uv sync --extra dev
 ultron init --preset deep-research --force

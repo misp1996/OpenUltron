@@ -71,17 +71,23 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ),
     "custom": ("", "ULTRON_API_KEY", ""),  # any other: set ULTRON_API_BASE too
-    # Codex uses the signed-in Codex app-server session, never an API key.
+    # ChatGPT-plan usage is authorized in Ultron through Sign in with ChatGPT.
+    # Keep `codex` as an alias for the existing user's setup file.
     "codex": ("", "", ""),
+    "chatgpt_plan": ("", "", ""),
 }
+
+
+def _uses_chatgpt_plan() -> bool:
+    return os.environ.get("ULTRON_PROVIDER", "").strip().lower() in {"codex", "chatgpt_plan"}
 
 
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """Compatibility endpoint; hosted provider routes are intentionally disabled."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name == "codex":
-        # Not an HTTP-compatible provider. _chat and _chat_stream intercept it.
-        return "codex://app-server", {}, "codex"
+    if name in {"codex", "chatgpt_plan"}:
+        # Not an API-key provider. _chat and _chat_stream intercept this route.
+        return "https://api.openai.com/v1/responses", {}, "chatgpt-plan"
     # Legacy provider/key settings are ignored. This keeps existing installations
     # from sending prompts to a provider that has not been explicitly approved.
     return f"{LOCAL_URL}/v1/chat/completions", {}, LOCAL_MODEL
@@ -367,7 +373,7 @@ _WMO = {
 
 # Named so a lookup says who asked; Nominatim's policy asks for a real one.
 _WEATHER_UA = (
-    "Ultron/1.0 (weather lookup; +https://github.com/codeWithNitish01/OpenUltron)"
+    "Ultron/1.0 (weather lookup; +https://github.com/misp1996/OpenUltron)"
 )
 # Nominatim allows at most one request a second per app, so back-to-back
 # "weather in X" questions are spaced out rather than answered sooner.
@@ -873,11 +879,9 @@ def _local_stream(messages: list[dict[str, Any]]):
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
-    """One completion through Codex, or through local Ollama."""
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() != "codex":
+    """One completion through the selected ChatGPT plan, or local Ollama."""
+    if not _uses_chatgpt_plan():
         return _local(messages)
-
-    from ultron.server import codex_brain
 
     said = next(
         (
@@ -887,13 +891,13 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
         ),
         "",
     )
-    answer = "".join(
-        codex_brain.stream(
-            messages,
-            _tools() if tools else [],
-            lambda name, args: _run_tool("desktop", name, args, said),
-        )
-    )
+    from ultron.server import chatgpt_plan
+
+    answer = "".join(chatgpt_plan.stream(
+        messages,
+        _tools() if tools else [],
+        lambda name, args: _run_tool("desktop", name, args, said),
+    ))
     return {"role": "assistant", "content": answer}
 
 
@@ -906,15 +910,14 @@ def _chat_stream(  # -> Generator[str, None, dict]
     local_down: bool = False,
     conv: str = "desktop",
 ):
-    """Stream a Codex answer and serve its tool requests through Ultron.
+    """Stream a ChatGPT-plan answer and serve its tool requests through Ultron.
 
-    When Codex isn't selected, answer with the local Ollama model. Legacy hosted
+    When the ChatGPT plan isn't selected, answer with the local Ollama model. Legacy hosted
     provider settings are ignored, and failures never fall through to another AI.
     """
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() != "codex":
+    if not _uses_chatgpt_plan():
         return (yield from _local_stream(messages))
-
-    from ultron.server import codex_brain
+    from ultron.server import chatgpt_plan
 
     offered = _tools(own_browser)
     said = next(
@@ -935,16 +938,16 @@ def _chat_stream(  # -> Generator[str, None, dict]
     content = ""
     started = time.time()
     try:
-        for piece in codex_brain.stream(messages, offered, call_tool):
+        for piece in chatgpt_plan.stream(messages, offered, call_tool):
             content += piece
             yield piece
     except Exception as exc:
-        _BRAIN.update(model="Codex", ms=int((time.time() - started) * 1000))
-        _say_route("none", f"Codex app-server failed ({type(exc).__name__})")
+        _BRAIN.update(model="ChatGPT plan", ms=int((time.time() - started) * 1000))
+        _say_route("none", f"ChatGPT plan request failed ({type(exc).__name__})")
         raise _NoBrain(
-            "I couldn't reach your signed-in Codex session. Check that Codex is installed and signed in, then restart Ultron. I did not send this request to another AI provider."
+            str(exc) if isinstance(exc, PermissionError) else "I couldn't reach your ChatGPT plan. Check Ultron's ChatGPT connection and usage limits. I did not send this request to another AI provider."
         ) from exc
-    _BRAIN.update(model="Codex", ms=int((time.time() - started) * 1000))
+    _BRAIN.update(model="ChatGPT plan", ms=int((time.time() - started) * 1000))
     _say_route("cloud")
     return {"role": "assistant", "content": content}
 
@@ -2217,6 +2220,54 @@ def event_frame(event: dict[str, Any]) -> str:
 
 ultron_router = APIRouter()
 
+
+@ultron_router.get("/v1/ultron/chatgpt/status")
+def chatgpt_plan_status(request: Request) -> dict[str, Any]:
+    _check(request)
+    from ultron.server.chatgpt_plan import status
+
+    return status()
+
+
+@ultron_router.post("/v1/ultron/chatgpt/connect")
+def chatgpt_plan_connect(request: Request) -> dict[str, str]:
+    _check(request, json_body=True)
+    from ultron.server.chatgpt_plan import start_sign_in
+
+    try:
+        return start_sign_in(int(request.scope["server"][1]))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@ultron_router.get("/auth/callback", response_class=Response)
+def chatgpt_plan_callback(request: Request) -> Response:
+    _check(request)
+    from ultron.server.chatgpt_plan import finish_sign_in
+
+    try:
+        message = finish_sign_in(dict(request.query_params))
+        return Response(
+            "<!doctype html><meta charset=utf-8><title>Ultron connected</title>"
+            "<main style='font:18px system-ui;max-width:38rem;margin:10vh auto'>"
+            f"<h1>{message}</h1><p>Return to Ultron.</p></main>",
+            media_type="text/html",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@ultron_router.post("/v1/ultron/chatgpt/disconnect")
+def chatgpt_plan_disconnect(request: Request) -> dict[str, bool]:
+    _check(request, json_body=True)
+    from ultron.server.chatgpt_plan import disconnect
+
+    try:
+        disconnect()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not remove the saved ChatGPT connection") from exc
+    return {"connected": False}
+
 # CSRF guard (OWASP A01): this endpoint reads mail and can send an approved
 # draft, so a random website the user visits must not be able to drive it with
 # background requests. Browsers always send Origin on cross-site POSTs; only the
@@ -2355,12 +2406,12 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
 
 
 def _wiring() -> tuple[str, str]:
-    """The selected Codex route or local model, for diagnostics.
+    """The selected ChatGPT plan route or local model, for diagnostics.
 
     Describing a failure must never fail itself, so a bad configuration gives a
     blank URL here rather than a second exception."""
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
-        return "Codex app-server", "Codex"
+    if _uses_chatgpt_plan():
+        return "ChatGPT plan", "chatgpt-plan"
     try:
         url, _headers, model = _endpoint(BRAIN_MODEL)
         return url, model
@@ -2663,7 +2714,7 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
 
 
 def route_state() -> dict[str, Any]:
-    """Report the explicitly selected Codex route and local Ollama availability."""
+    """Report the explicitly selected ChatGPT plan route and local Ollama availability."""
     direct = _uses_direct_cloud_router_for_brain()
     return {
         "direct": direct,
@@ -2688,8 +2739,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
     The local model is only named when it is installed: naming one that isn't there
     promises an answer that cannot come.
     """
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
-        return {"mode": "cloud", "provider": "Codex", "local_model": None}
+    if _uses_chatgpt_plan():
+        return {"mode": "cloud", "provider": "ChatGPT plan", "local_model": None}
     state = route_state() if state is None else state
     local = state["local"]
     has_local = local is not None and has_model(local, LOCAL_MODEL)
@@ -2716,8 +2767,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
 def _provider_name() -> str:
     """The provider ULTRON_PROVIDER names, spelled the way the user sees it."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name == "codex":
-        return "Codex"
+    if name in {"codex", "chatgpt_plan"}:
+        return "ChatGPT plan"
     return name.capitalize() if name in PROVIDERS else "custom provider"
 
 
@@ -2731,10 +2782,10 @@ def _uses_direct_cloud_router_for_brain() -> bool:
     that is the key _endpoint sends.
     """
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name == "codex":
-        from ultron.server.codex_brain import available
+    if name in {"codex", "chatgpt_plan"}:
+        from ultron.server.chatgpt_plan import status
 
-        return available()
+        return bool(status().get("plan_usage"))
     return False
 
 

@@ -138,18 +138,15 @@ def check_ai(keys: dict[str, str]) -> list[Check]:
     if provider:
         if provider not in table:
             return [Check(False, f"Unknown ULTRON_PROVIDER '{provider}'", setup)]
-        if provider == "codex":
-            from ultron.server.codex_brain import available
+        if provider in {"codex", "chatgpt_plan"}:
+            from ultron.server.chatgpt_plan import status
 
-            if available():
-                return [Check(True, "AI: signed-in Codex app-server")]
-            return [
-                Check(
-                    False,
-                    "Codex app-server is unavailable: install Codex and sign in",
-                    setup,
-                )
-            ]
+            connection = status()
+            if connection.get("plan_usage"):
+                return [Check(True, "AI: ChatGPT plan connected")]
+            if connection.get("error"):
+                return [Check(False, "ChatGPT plan credential storage is unavailable", setup)]
+            return [Check(True, "AI: ChatGPT plan (sign in from the Ultron window)")]
         _, key_name, _ = table[provider]
         found = [Check(True, f"AI: {provider}")]
         if not keys.get(key_name):

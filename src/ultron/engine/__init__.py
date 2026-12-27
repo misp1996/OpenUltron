@@ -9,6 +9,7 @@ import logging
 import ultron.engine.nim  # noqa: F401
 import ultron.engine.ollama  # noqa: F401
 import ultron.engine.openai_compat_engines  # noqa: F401
+import ultron.server.chatgpt_plan  # noqa: F401 — registers the local ChatGPT-plan engine
 from ultron.engine._base import (
     EngineConnectionError,
     EngineContextLengthError,

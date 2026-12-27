@@ -6,7 +6,7 @@ When the brain fails, the Ultron window now shows the real cause instead of a ge
 
 - **Copy details** — copies a markdown report (message, cause, model, provider, error text, diagnostics).
 - **Report as GitHub issue** — opens a pre-filled issue at
-  <https://github.com/codeWithNitish01/OpenUltron/issues/new>.
+  <https://github.com/misp1996/OpenUltron/issues/new>.
 
 ### Browser console errors in a report
 

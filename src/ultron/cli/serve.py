@@ -287,6 +287,12 @@ def serve(
     selection_model = (
         model_name or config.server.model or config.intelligence.default_model or None
     )
+    # Ultron's desktop ChatGPT-plan route is authorized by the user at runtime.
+    # It must start without Ollama or an API key so the UI can complete sign-in.
+    selected_provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if selected_provider in {"codex", "chatgpt_plan"}:
+        engine_key = "chatgpt_plan"
+        selection_model = selection_model or "chatgpt-plan"
     resolved = get_engine(config, engine_key, model=selection_model)
     if resolved is None:
         console.print(

@@ -13,7 +13,7 @@
 #
 # Environment overrides:
 #   OPENJARVIS_HOME        Install dir (default: $HOME/.openjarvis)
-#   OPENJARVIS_REPO_URL    git repo URL (default: https://github.com/codeWithNitish01/OpenUltron.git)
+#   OPENJARVIS_REPO_URL    git repo URL (default: https://github.com/misp1996/OpenUltron.git)
 #   OPENJARVIS_FORCE_WSL   Set 1 to force WSL detection (testing)
 
 set -euo pipefail
@@ -63,7 +63,7 @@ Ultron runs on Windows via WSL2. Two paths:
        curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
 
   2. Desktop app — download the .exe from the Releases page:
-     https://github.com/codeWithNitish01/OpenUltron/releases
+     https://github.com/misp1996/OpenUltron/releases
 
 See the WSL2 install guide for the full walkthrough:
   https://codeWithNitish01.github.io/OpenUltron/getting-started/wsl2/
@@ -230,7 +230,7 @@ fi
 # unset, $XDG_DATA_HOME/openjarvis if XDG_DATA_HOME is set). With nothing set
 # the root is ~/.openjarvis, so existing installs are untouched.
 OPENJARVIS_HOME="${OPENJARVIS_HOME:-$HOME/.openjarvis}"
-OPENJARVIS_REPO_URL="${OPENJARVIS_REPO_URL:-https://github.com/codeWithNitish01/OpenUltron.git}"
+OPENJARVIS_REPO_URL="${OPENJARVIS_REPO_URL:-https://github.com/misp1996/OpenUltron.git}"
 SRC_DIR="$OPENJARVIS_HOME/src"
 VENV_DIR="$OPENJARVIS_HOME/.venv"
 STATE_DIR="$OPENJARVIS_HOME/.state"

@@ -38,7 +38,7 @@ your PC by QR code. Orb and humanoid looks, voice, and a camera mode with the ba
 camera, the front one or both at once. Without the PC it answers with free NVIDIA,
 OpenRouter and Google keys, or offline with Google's Gemma on the phone. Claude and
 OpenAI keys work too, but only after you switch one on and accept that it costs money.
-Test APKs are on the [releases page](https://github.com/codeWithNitish01/OpenUltron/releases).
+Test APKs are on the [releases page](https://github.com/misp1996/OpenUltron/releases).
 Up to 1.0.4 it also gained Pilot (taps, scrolls and types in your apps, and asks
 before it posts, sends, buys or deletes), instant commands that need no AI key,
 and weather, news, web search and memory without the PC.

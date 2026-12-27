@@ -43,7 +43,7 @@ import type { ErrorReportInput } from '../lib/errorReport';
  * neural orb (WebGL, lib/neuralOrb.ts), with the classic canvas web as fallback.
  */
 
-const REPO = 'github.com/codeWithNitish01/OpenUltron';
+const REPO = 'github.com/misp1996/OpenUltron';
 // Tips: UPI in India, USDT (ERC-20) everywhere else. No link that opens a UPI app: PhonePe declines payments to a person that start from one.
 const UPI = 'openultron@ybl';
 const USDT = '0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584';
@@ -538,6 +538,34 @@ export function UltronPage() {
     mic: { status: string; detail?: string };
   };
   const [brain, setBrain] = useState<Health | null>(null);
+  const [chatgptPlan, setChatgptPlan] = useState<{ connected: boolean; plan_usage: boolean; email?: string } | null>(null);
+  const [chatgptBusy, setChatgptBusy] = useState(false);
+  const [chatgptNote, setChatgptNote] = useState('');
+  useEffect(() => {
+    if (!showSettings || onPhone()) return;
+    let alive = true;
+    const load = () => fetch(hub() + '/v1/ultron/chatgpt/status', { headers: authHeaders() })
+      .then((r) => r.ok ? r.json() : null)
+      .then((d) => alive && d && setChatgptPlan(d))
+      .catch(() => undefined);
+    void load();
+    const id = window.setInterval(load, 2000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [showSettings]);
+  const connectChatGPTPlan = async () => {
+    setChatgptBusy(true);
+    setChatgptNote('Opening ChatGPT sign-in in your browser…');
+    try {
+      const r = await fetch(hub() + '/v1/ultron/chatgpt/connect', {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: '{}',
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || 'Could not start ChatGPT sign-in.');
+      setChatgptNote('Approve ChatGPT plan usage in the browser, then return here.');
+    } catch (e) {
+      setChatgptNote(e instanceof Error ? e.message : 'Could not start ChatGPT sign-in.');
+    } finally { setChatgptBusy(false); }
+  };
   useEffect(() => {
     const load = () =>
       fetch(hub() + '/v1/ultron/health', { headers: authHeaders() })
@@ -1163,7 +1191,7 @@ export function UltronPage() {
       if (runId !== runIdRef.current) return;
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
-        say({ role: 'system', text: 'I need a brain first: link your PC for Codex, or set up Gemma on this phone.' });
+        say({ role: 'system', text: 'I need a brain first: link your PC to use its AI, or set up Gemma on this phone.' });
         setSetup('start');
         abortRef.current = null;
         return resume();
@@ -1291,7 +1319,7 @@ export function UltronPage() {
           reasons.push(why(route.name, e));
         }
       }
-      if (image && reasons.length) reasons.push('Link your PC to use Codex vision, or set up Gemma on this phone.');
+      if (image && reasons.length) reasons.push('Link your PC to use its vision, or set up Gemma on this phone.');
       if (alone.length && !full)
         setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);
       if (!full && runId === runIdRef.current) {
@@ -2248,6 +2276,7 @@ export function UltronPage() {
                 <X size={18} />
               </button>
             </div>
+
             <p className="jv-hint">Every tool Ultron used, newest first. Secrets and codes are hidden.</p>
             {actions.length === 0 && <p className="jv-hint">Nothing yet.</p>}
             <ol>
@@ -2391,6 +2420,17 @@ export function UltronPage() {
                 <X size={18} />
               </button>
             </div>
+
+            <fieldset>
+              <legend>ChatGPT plan</legend>
+              <p>{chatgptPlan?.plan_usage
+                ? `Connected${chatgptPlan.email ? ` as ${chatgptPlan.email}` : ''}. Ultron uses eligible ChatGPT plan allowance.`
+                : 'Sign in with ChatGPT to let Ultron use eligible plan allowance. This is separate from your ChatGPT conversations and uses no API key.'}</p>
+              <button type="button" disabled={chatgptBusy} onClick={() => void connectChatGPTPlan()}>
+                {chatgptBusy ? 'Opening…' : chatgptPlan?.plan_usage ? 'Reconnect ChatGPT' : 'Connect ChatGPT'}
+              </button>
+              {chatgptNote && <small role="status">{chatgptNote}</small>}
+            </fieldset>
 
             {adhd !== null && (
               <fieldset>

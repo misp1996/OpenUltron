@@ -43,16 +43,16 @@ def jpeg_b64(data_url: str) -> str:
 def look(
     image: str, question: str, prompt: str = "", local: bool = True, prefer: str = ""
 ) -> str:
-    """What the camera shows, answering through Codex or local vision.
+    """What the camera shows, answering through ChatGPT plan or local vision.
     *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
     the small local model, which can't point; *prefer* tries that model first."""
     b64 = jpeg_b64(image)
     text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
-    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() == "codex":
+    if os.environ.get("ULTRON_PROVIDER", "").strip().lower() in {"codex", "chatgpt_plan"}:
         try:
-            from ultron.server import codex_brain
+            from ultron.server import chatgpt_plan
 
-            chunks = codex_brain.stream(
+            chunks = chatgpt_plan.stream(
                 [
                     {
                         "role": "user",
@@ -72,7 +72,7 @@ def look(
             if out:
                 return out
         except Exception as exc:
-            logger.warning("Codex vision failed: %s", type(exc).__name__)
+            logger.warning("ChatGPT plan vision failed: %s", type(exc).__name__)
             if not local:
                 raise
     if not local:

@@ -2,7 +2,7 @@
 
 Everything you need to run Ultron on your phone. You don't need a PC, and there is a free way to do all of it.
 
-![Ultron on Android: the humanoid, the camera reading a menu, the orb, the AI keys page and linking a PC](https://raw.githubusercontent.com/codeWithNitish01/OpenUltron/main/assets/android-screens.webp)
+![Ultron on Android: the humanoid, the camera reading a menu, the orb, the AI keys page and linking a PC](https://raw.githubusercontent.com/misp1996/OpenUltron/main/assets/android-screens.webp)
 
 **Set up:** [1. Install](#1-install-the-app) · [2. Choose an AI](#2-choose-how-ultron-thinks) · [3. First words](#3-say-something) · [4. Pilot](#4-switch-on-pilot) · [5. Link your PC](#5-link-your-pc)
 
@@ -24,7 +24,7 @@ Ultron for Android is a test version and isn't in the Play Store yet.
 
 ## 1. Install the app
 
-1. On your phone, open the [releases page](https://github.com/codeWithNitish01/OpenUltron/releases) and find the newest **Android** release.
+1. On your phone, open the [releases page](https://github.com/misp1996/OpenUltron/releases) and find the newest **Android** release.
 2. Under **Assets**, tap the file that ends in `arm64.apk`. It's about 38 MB.
 3. Open the downloaded file. Android asks whether your browser may install apps: allow it, go back and tap **Install**.
 4. Open **Ultron**.
@@ -255,4 +255,4 @@ Ultron never learns passwords, codes or card numbers.
 | "Your PC isn't answering" | Check that the PC is on, Ultron is running, and Tailscale is connected on both. Then update Ultron on the PC and press **Pair my phone** again. |
 | Something else | In Ultron: **Settings > About and help > Report a problem**. It opens a public GitHub page, so leave your keys out. |
 
-For technical details, see the [Android page for developers](https://github.com/codeWithNitish01/OpenUltron/blob/main/android/README.md).
+For technical details, see the [Android page for developers](https://github.com/misp1996/OpenUltron/blob/main/android/README.md).
